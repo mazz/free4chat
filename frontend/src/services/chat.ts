@@ -69,6 +69,11 @@ export class ChatService {
       callbacks: {
         onSendMediaEvent: (mediaEvent: SerializedMediaEvent) => {
           this.webrtcChannel.push("mediaEvent", { data: mediaEvent })
+          // if (this.webrtcChannel.state === "joined") {
+          //   this.webrtcChannel.push("mediaEvent", { data: mediaEvent })
+          // } else {
+          //   console.warn("Skipping mediaEvent push, channel not joined yet")
+          // }
         },
         onConnectionError: () => {
           this.subject.error(
@@ -137,29 +142,61 @@ export class ChatService {
     })
   }
 
-  public join = async (nickName: string) => {
-    await this.askForPermissions()
-    try {
-      this.localAudioStream = await navigator.mediaDevices.getUserMedia({
-        audio: AUDIO_TRACK_CONSTRAINTS,
-      })
-    } catch (error) {
-      console.error("Error while getting local audio stream", error)
-      // Optional: surface a user-facing error and abort join
-      this.subject.error("Could not access microphone")
-      return
-    }
-
-    const localPeer: Peer = {
-      id: LOCAL_PEER_ID,
-      metadata: { displayName: nickName, active: true },
-      trackIdToMetadata: null,
-    }
-    this.addPeer(localPeer)
-    this.attachStream(LOCAL_PEER_ID, this.localAudioStream!)
-    await this.phoenixChannelPushResult(this.webrtcChannel.join())
-    this.webrtc.join({ displayName: nickName })
+private askForPermissions = async (): Promise<void> => {
+  try {
+    const tmpStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    tmpStream.getTracks().forEach((track) => track.stop())
+  } catch (e) {
+    console.error("Error while asking for permissions", e)
+    // do NOT throw
   }
+}
+
+public join = async (nickName: string) => {
+  console.log("join() called with", nickName)
+  try {
+    await this.askForPermissions()
+  } catch (e) {
+    console.error("askForPermissions threw (should not)", e)
+  }
+
+  try {
+    console.log("Calling getUserMedia in join")
+    this.localAudioStream = await navigator.mediaDevices.getUserMedia({
+      audio: AUDIO_TRACK_CONSTRAINTS,
+    })
+    console.log("getUserMedia resolved", this.localAudioStream)
+
+  } catch (error) {
+    console.error("Error while getting local audio stream", error)
+    this.subject.error("Could not access microphone, joining in listen-only mode")
+    this.localAudioStream = null
+  }
+
+  const localPeer: Peer = {
+    id: LOCAL_PEER_ID,
+    metadata: { displayName: nickName, active: true },
+    trackIdToMetadata: null,
+  }
+  this.addPeer(localPeer)
+
+  if (this.localAudioStream) {
+    this.attachStream(LOCAL_PEER_ID, this.localAudioStream)
+  }
+
+  await this.phoenixChannelPushResult(this.webrtcChannel.join())
+  this.webrtc.join({ displayName: nickName })
+
+  if (this.localAudioStream) {
+    this.localAudioStream.getTracks().forEach((track) => {
+      const trackId = this.webrtc.addTrack(track, this.localAudioStream!, { active: true })
+      this.localAudioTrackIds.push(trackId)
+    })
+  }
+}
+
+
+
 
 
   private updateParticipants = (users: UserInfo[]) => {
@@ -271,16 +308,6 @@ export class ChatService {
     this.updateParticipants(
       this.participants.filter((u) => u.peerId !== peer.id)
     )
-  }
-
-  private askForPermissions = async (): Promise<void> => {
-    try {
-      let tmpVideoStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      tmpVideoStream.getTracks().forEach((track) => track.stop())
-    } catch (e) {
-      console.error("Error while asking for permissions", e)
-      throw e
-    }
   }
 
   private phoenixChannelPushResult = async (push: Push): Promise<any> => {
